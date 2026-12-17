@@ -6,7 +6,10 @@ import android.content.Intent
 import android.net.Uri
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.Environment
 import android.os.StatFs
 import android.provider.Settings
@@ -93,7 +96,7 @@ private fun CentekCleanApp() {
                     NsdDiscovery.scan(context, onFound = { found ->
                         devices = (devices.filterNot { it.name == found.name } + found)
                         status = "Найдено устройств: ${devices.size}"
-                    }, onError = { status = it })
+                    }, onError = { status = it }, onFinished = { status = "Поиск завершён. Если телевизор не найден, проверьте, что CENTEK CLEAN запущен на ТВ и оба устройства подключены к одной Wi-Fi сети." })
                 }, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Default.Refresh, null); Spacer(Modifier.width(8.dp)); Text("Найти телевизоры")
                 }
@@ -265,31 +268,91 @@ private data class FoundDevice(val name: String, val host: String, val port: Int
 
 private object NsdDiscovery {
     private const val TYPE = "_centekclean._tcp."
-    fun scan(context: Context, onFound: (FoundDevice) -> Unit, onError: (String) -> Unit) {
+    private val handler = Handler(Looper.getMainLooper())
+    @Volatile private var activeManager: NsdManager? = null
+    @Volatile private var activeListener: NsdManager.DiscoveryListener? = null
+    @Volatile private var multicastLock: WifiManager.MulticastLock? = null
+    private var finishCallback: (() -> Unit)? = null
+
+    fun scan(
+        context: Context,
+        onFound: (FoundDevice) -> Unit,
+        onError: (String) -> Unit,
+        onFinished: () -> Unit
+    ) {
+        stop()
         val manager = context.getSystemService(Context.NSD_SERVICE) as NsdManager
+        activeManager = manager
+        finishCallback = onFinished
+        try {
+            val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            multicastLock = wifi.createMulticastLock("CENTEK_CLEAN_discovery").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        } catch (_: Exception) {
+            multicastLock = null
+        }
+
         val listener = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(serviceType: String) {}
             override fun onServiceFound(serviceInfo: NsdServiceInfo) {
-                if (serviceInfo.serviceType.contains("centekclean")) {
-                    manager.resolveService(serviceInfo, object : NsdManager.ResolveListener {
-                        override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {}
-                        override fun onServiceResolved(info: NsdServiceInfo) {
-                            val host = info.host?.hostAddress ?: return
-                            onFound(FoundDevice(info.serviceName, host, info.port))
-                        }
-                    })
+                if (serviceInfo.serviceType.contains("centekclean", ignoreCase = true)) {
+                    try {
+                        manager.resolveService(serviceInfo, object : NsdManager.ResolveListener {
+                            override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {}
+                            override fun onServiceResolved(info: NsdServiceInfo) {
+                                val host = info.host?.hostAddress ?: return
+                                onFound(FoundDevice(info.serviceName, host, info.port))
+                            }
+                        })
+                    } catch (_: Exception) {}
                 }
             }
             override fun onServiceLost(serviceInfo: NsdServiceInfo) {}
-            override fun onDiscoveryStopped(serviceType: String) {}
+            override fun onDiscoveryStopped(serviceType: String) { releaseLock() }
             override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
                 onError("Не удалось начать поиск (код $errorCode)")
-                manager.stopServiceDiscovery(this)
+                try { manager.stopServiceDiscovery(this) } catch (_: Exception) {}
+                finish()
             }
-            override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
+            override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
+                releaseLock()
+            }
         }
-        try { manager.discoverServices(TYPE, NsdManager.PROTOCOL_DNS_SD, listener) }
-        catch (_: Exception) { onError("Поиск устройств недоступен на этой версии системы") }
+        activeListener = listener
+        try {
+            manager.discoverServices(TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
+            handler.postDelayed({ stop(); finish() }, 10000)
+        } catch (_: Exception) {
+            onError("Поиск устройств недоступен на этой версии системы")
+            finish()
+        }
+    }
+
+    private fun finish() {
+        val callback = finishCallback
+        finishCallback = null
+        callback?.invoke()
+    }
+
+    private fun releaseLock() {
+        try {
+            multicastLock?.let { if (it.isHeld) it.release() }
+        } catch (_: Exception) {}
+        multicastLock = null
+    }
+
+    fun stop() {
+        handler.removeCallbacksAndMessages(null)
+        val manager = activeManager
+        val listener = activeListener
+        if (manager != null && listener != null) {
+            try { manager.stopServiceDiscovery(listener) } catch (_: Exception) {}
+        }
+        activeManager = null
+        activeListener = null
+        releaseLock()
     }
 }
 
