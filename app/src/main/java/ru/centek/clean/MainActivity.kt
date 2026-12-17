@@ -1,0 +1,310 @@
+package ru.centek.clean
+
+import android.app.ActivityManager
+import android.content.Context
+import android.content.Intent
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
+import android.os.Bundle
+import android.os.Environment
+import android.os.StatFs
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import org.json.JSONObject
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.URL
+import java.net.HttpURLConnection
+import java.util.Locale
+import kotlin.concurrent.thread
+
+private val Bg = Color(0xFF0B1020)
+private val Panel = Color(0xFF151E32)
+private val Accent = Color(0xFF65D6C4)
+private val Muted = Color(0xFF9BAAC2)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent { MaterialTheme(colorScheme = darkColorScheme(
+            primary = Accent, background = Bg, surface = Panel,
+            onBackground = Color.White, onSurface = Color.White
+        )) { CentekCleanApp() } }
+    }
+}
+
+@Composable
+private fun CentekCleanApp() {
+    val context = LocalContext.current
+    var mode by remember { mutableStateOf("home") }
+    var status by remember { mutableStateOf("Ожидание") }
+    var devices by remember { mutableStateOf(listOf<FoundDevice>()) }
+    var selected by remember { mutableStateOf<FoundDevice?>(null) }
+    var remoteData by remember { mutableStateOf<JSONObject?>(null) }
+
+    DisposableEffect(mode) {
+        if (mode == "tv") TvAgent.start(context) { status = it }
+        onDispose { if (mode == "tv") TvAgent.stop() }
+    }
+
+    Surface(modifier = Modifier.fillMaxSize(), color = Bg) {
+        when (mode) {
+            "tv" -> Column(Modifier.fillMaxSize().padding(22.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Header("CENTEK CLEAN", "Режим телевизора")
+                Text("Телевизор доступен для управления в локальной Wi-Fi сети.", color = Muted)
+                InfoCard("Состояние подключения", status)
+                TvStats()
+                Button(onClick = { context.startActivity(Intent("android.settings.INTERNAL_STORAGE_SETTINGS")) }, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Default.Storage, null); Spacer(Modifier.width(8.dp)); Text("Открыть настройки хранилища")
+                }
+                OutlinedButton(onClick = { context.startActivity(Intent(Settings.ACTION_SETTINGS)) }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Системные настройки")
+                }
+                Spacer(Modifier.weight(1f))
+                Text("Для возврата нажмите «Назад».", color = Muted)
+            }
+            "phone" -> Column(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Header("CENTEK CLEAN", "Управление с телефона")
+                Text("Поиск телевизоров в этой Wi-Fi сети", color = Muted)
+                Button(onClick = {
+                    status = "Поиск устройств…"
+                    NsdDiscovery.scan(context, onFound = { found ->
+                        devices = (devices.filterNot { it.name == found.name } + found)
+                        status = "Найдено устройств: ${devices.size}"
+                    }, onError = { status = it })
+                }, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Default.Refresh, null); Spacer(Modifier.width(8.dp)); Text("Найти телевизоры")
+                }
+                InfoCard("Статус", status)
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(devices) { device ->
+                        Card(colors = CardDefaults.cardColors(containerColor = Panel), modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                selected = device
+                                status = "Получение данных…"
+                                thread {
+                                    val data = fetchStatus(device.host, device.port)
+                                    (context as? ComponentActivity)?.runOnUiThread {
+                                        remoteData = data
+                                        status = if (data != null) "Подключено: ${device.name}" else "Не удалось получить ответ от ТВ"
+                                    }
+                                }
+                            }) {
+                            Column(Modifier.padding(14.dp)) {
+                                Text(device.name, fontWeight = FontWeight.SemiBold)
+                                Text("${device.host}:${device.port}", color = Muted)
+                            }
+                        }
+                    }
+                }
+                remoteData?.let { data ->
+                    InfoCard("Свободная память ТВ", "${data.optString("ramFree", "—")} из ${data.optString("ramTotal", "—")}")
+                    InfoCard("Внутреннее хранилище", "${data.optString("storageFree", "—")} свободно из ${data.optString("storageTotal", "—")}")
+                }
+                Spacer(Modifier.weight(1f))
+                OutlinedButton(onClick = { mode = "home" }, modifier = Modifier.fillMaxWidth()) { Text("На главный экран") }
+            }
+            else -> Column(Modifier.fillMaxSize().padding(22.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                Spacer(Modifier.height(20.dp))
+                Header("CENTEK CLEAN", "Очистка и контроль телевизора")
+                Text("Выберите, где запустить приложение.", color = Muted)
+                ModeCard("Телевизор", "Анализ памяти и подключение к телефону", Icons.Default.Tv) { mode = "tv" }
+                ModeCard("Телефон", "Поиск и мониторинг телевизоров по Wi-Fi", Icons.Default.Devices) { mode = "phone" }
+                Spacer(Modifier.weight(1f))
+                Text("Без root • Безопасные системные действия • Локальная сеть", color = Muted)
+                Text("Версия 1.0.0", color = Muted)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Header(title: String, subtitle: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = Accent)
+        Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = Muted)
+    }
+}
+
+@Composable
+private fun ModeCard(title: String, subtitle: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
+    Card(onClick = onClick, colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, null, tint = Accent, modifier = Modifier.size(34.dp))
+            Spacer(Modifier.width(14.dp))
+            Column { Text(title, fontWeight = FontWeight.Bold); Text(subtitle, color = Muted) }
+        }
+    }
+}
+
+@Composable
+private fun InfoCard(title: String, value: String) {
+    Card(colors = CardDefaults.cardColors(containerColor = Panel), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp)) {
+            Text(title, color = Muted, style = MaterialTheme.typography.labelMedium)
+            Text(value, fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+@Composable
+private fun TvStats() {
+    val context = LocalContext.current
+    val stats = remember { readLocalStats(context) }
+    InfoCard("Оперативная память", "${stats.first} свободно из ${stats.second}")
+    InfoCard("Внутреннее хранилище", "${stats.third} свободно из ${stats.fourth}")
+    Text("CENTEK CLEAN не удаляет данные приложений автоматически. Очистка выполняется только через системные настройки телевизора.", color = Muted)
+}
+
+private data class FoundDevice(val name: String, val host: String, val port: Int)
+
+private object NsdDiscovery {
+    private const val TYPE = "_centekclean._tcp."
+    fun scan(context: Context, onFound: (FoundDevice) -> Unit, onError: (String) -> Unit) {
+        val manager = context.getSystemService(Context.NSD_SERVICE) as NsdManager
+        val listener = object : NsdManager.DiscoveryListener {
+            override fun onDiscoveryStarted(serviceType: String) {}
+            override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+                if (serviceInfo.serviceType.contains("centekclean")) {
+                    manager.resolveService(serviceInfo, object : NsdManager.ResolveListener {
+                        override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {}
+                        override fun onServiceResolved(info: NsdServiceInfo) {
+                            val host = info.host?.hostAddress ?: return
+                            onFound(FoundDevice(info.serviceName, host, info.port))
+                        }
+                    })
+                }
+            }
+            override fun onServiceLost(serviceInfo: NsdServiceInfo) {}
+            override fun onDiscoveryStopped(serviceType: String) {}
+            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+                onError("Не удалось начать поиск (код $errorCode)")
+                manager.stopServiceDiscovery(this)
+            }
+            override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
+        }
+        try { manager.discoverServices(TYPE, NsdManager.PROTOCOL_DNS_SD, listener) }
+        catch (_: Exception) { onError("Поиск устройств недоступен на этой версии системы") }
+    }
+}
+
+private object TvAgent {
+    @Volatile private var running = false
+    private var server: ServerSocket? = null
+    private var nsd: NsdManager? = null
+    private var registration: NsdManager.RegistrationListener? = null
+
+    fun start(context: Context, report: (String) -> Unit) {
+        if (running) return
+        running = true
+        thread {
+            try {
+                val socket = ServerSocket(0)
+                server = socket
+                nsd = context.getSystemService(Context.NSD_SERVICE) as NsdManager
+                val info = NsdServiceInfo().apply {
+                    serviceName = "CENTEK-CLEAN-TV"
+                    serviceType = "_centekclean._tcp."
+                    port = socket.localPort
+                }
+                val listener = object : NsdManager.RegistrationListener {
+                    override fun onServiceRegistered(serviceInfo: NsdServiceInfo) { report("Доступен в сети: ${serviceInfo.serviceName}") }
+                    override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) { report("Ошибка регистрации в сети: $errorCode") }
+                    override fun onServiceUnregistered(serviceInfo: NsdServiceInfo) {}
+                    override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {}
+                }
+                registration = listener
+                nsd?.registerService(info, NsdManager.PROTOCOL_DNS_SD, listener)
+                report("Ожидание подключения телефона…")
+                while (running) {
+                    val client = socket.accept()
+                    thread { serve(client, context) }
+                }
+            } catch (e: Exception) {
+                if (running) report("Сервер недоступен: ${e.message ?: "ошибка"}")
+            }
+        }
+    }
+
+    private fun serve(client: Socket, context: Context) {
+        client.use { s ->
+            try {
+                val input = s.getInputStream()
+                var previous = -1
+                var current: Int
+                while (true) {
+                    current = input.read()
+                    if (current == -1 || (previous == 13 && current == 10)) break
+                    previous = current
+                }
+                val data = readLocalStats(context)
+                val json = JSONObject().put("ramFree", data.first).put("ramTotal", data.second)
+                    .put("storageFree", data.third).put("storageTotal", data.fourth).toString()
+                val bytes = json.toByteArray(Charsets.UTF_8)
+                val header = "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
+                s.getOutputStream().write(header.toByteArray(Charsets.UTF_8))
+                s.getOutputStream().write(bytes)
+            } catch (_: Exception) {}
+        }
+    }
+
+    fun stop() {
+        running = false
+        try { registration?.let { nsd?.unregisterService(it) } } catch (_: Exception) {}
+        try { server?.close() } catch (_: Exception) {}
+        registration = null
+        server = null
+    }
+}
+
+private data class LocalStats(val first: String, val second: String, val third: String, val fourth: String)
+
+private fun readLocalStats(context: Context): LocalStats {
+    val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+    val memory = ActivityManager.MemoryInfo()
+    manager.getMemoryInfo(memory)
+    val stat = StatFs(Environment.getDataDirectory().path)
+    val free = stat.availableBytes
+    val total = stat.totalBytes
+    return LocalStats(formatBytes(memory.availMem), formatBytes(memory.totalMem), formatBytes(free), formatBytes(total))
+}
+
+private fun formatBytes(bytes: Long): String {
+    val units = arrayOf("Б", "КБ", "МБ", "ГБ", "ТБ")
+    var value = bytes.toDouble()
+    var index = 0
+    while (value >= 1024 && index < units.lastIndex) { value /= 1024; index++ }
+    return String.format(Locale.getDefault(), "%.1f %s", value, units[index])
+}
+
+private fun fetchStatus(host: String, port: Int): JSONObject? {
+    return try {
+        val connection = (URL("http://$host:$port/").openConnection() as HttpURLConnection).apply {
+            connectTimeout = 4000
+            readTimeout = 4000
+            requestMethod = "GET"
+        }
+        val text = connection.inputStream.bufferedReader().use { it.readText() }
+        connection.disconnect()
+        JSONObject(text)
+    } catch (_: Exception) { null }
+}
