@@ -170,10 +170,29 @@ private fun InfoCard(title: String, value: String) {
 @Composable
 private fun TvStats() {
     val context = LocalContext.current
-    val stats = remember { readLocalStats(context) }
-    InfoCard("Оперативная память", "${stats.first} свободно из ${stats.second}")
-    InfoCard("Внутреннее хранилище", "${stats.third} свободно из ${stats.fourth}")
-    Text("CENTEK CLEAN не удаляет данные приложений автоматически. Очистка выполняется только через системные настройки телевизора.", color = Muted)
+    var refreshKey by remember { mutableIntStateOf(0) }
+    val stats = remember(refreshKey) { readLocalStats(context) }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Диагностика устройства", fontWeight = FontWeight.Bold)
+            IconButton(onClick = { refreshKey++ }) {
+                Icon(Icons.Default.Refresh, contentDescription = "Обновить показатели", tint = Accent)
+            }
+        }
+        InfoCard("Свободная оперативная память", stats.first)
+        InfoCard("Всего оперативной памяти", stats.second)
+        InfoCard("Свободное внутреннее хранилище", stats.third)
+        InfoCard("Общий объём хранилища", stats.fourth)
+        Text(
+            "Показатели обновляются по нажатию кнопки. Освобождение места выполняйте через системные настройки: Android TV не разрешает обычным приложениям удалять кэш других программ.",
+            color = Muted,
+            style = MaterialTheme.typography.bodySmall
+        )
+    }
 }
 
 private data class FoundDevice(val name: String, val host: String, val port: Int)
