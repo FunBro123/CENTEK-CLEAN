@@ -3,6 +3,7 @@ package ru.centek.clean
 import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Bundle
@@ -74,6 +75,7 @@ private fun CentekCleanApp() {
                 Text("Телевизор доступен для управления в локальной Wi-Fi сети.", color = Muted)
                 InfoCard("Состояние подключения", status)
                 TvStats()
+                InstalledAppsPanel()
                 Button(onClick = { context.startActivity(Intent("android.settings.INTERNAL_STORAGE_SETTINGS")) }, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Default.Storage, null); Spacer(Modifier.width(8.dp)); Text("Открыть настройки хранилища")
                 }
@@ -189,6 +191,70 @@ private fun TvStats() {
         InfoCard("Общий объём хранилища", stats.fourth)
         Text(
             "Показатели обновляются по нажатию кнопки. Освобождение места выполняйте через системные настройки: Android TV не разрешает обычным приложениям удалять кэш других программ.",
+            color = Muted,
+            style = MaterialTheme.typography.bodySmall
+        )
+    }
+}
+
+private data class InstalledApp(val label: String, val packageName: String)
+
+@Composable
+private fun InstalledAppsPanel() {
+    val context = LocalContext.current
+    val apps = remember {
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        context.packageManager.queryIntentActivities(intent, 0)
+            .mapNotNull { resolve ->
+                val packageName = resolve.activityInfo?.packageName ?: return@mapNotNull null
+                if (packageName == context.packageName) return@mapNotNull null
+                InstalledApp(
+                    resolve.loadLabel(context.packageManager)?.toString() ?: packageName,
+                    packageName
+                )
+            }
+            .distinctBy { it.packageName }
+            .sortedBy { it.label.lowercase(Locale.getDefault()) }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Установленные приложения", fontWeight = FontWeight.Bold)
+        Text("Выберите приложение, чтобы открыть его системные настройки.", color = Muted, style = MaterialTheme.typography.bodySmall)
+        if (apps.isEmpty()) {
+            InfoCard("Список приложений", "Не удалось получить список запускаемых приложений.")
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                items(apps) { app ->
+                    Card(
+                        onClick = {
+                            val intent = Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:${app.packageName}")
+                            )
+                            try { context.startActivity(intent) } catch (_: Exception) {}
+                        },
+                        colors = CardDefaults.cardColors(containerColor = Panel),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(app.label, fontWeight = FontWeight.SemiBold)
+                                Text(app.packageName, color = Muted, style = MaterialTheme.typography.bodySmall)
+                            }
+                            Text("Настройки", color = Accent, style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+            }
+        }
+        Text(
+            "Размер приложений и очистка их данных пока не считываются: для этого нужны отдельные системные разрешения.",
             color = Muted,
             style = MaterialTheme.typography.bodySmall
         )
