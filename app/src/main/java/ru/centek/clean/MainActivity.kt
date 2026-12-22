@@ -1,6 +1,8 @@
 package ru.centek.clean
 
 import android.app.ActivityManager
+import android.app.AppOpsManager
+import android.app.usage.StorageStatsManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -8,6 +10,9 @@ import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Bundle
+import android.os.Build
+import android.os.Process
+import android.os.storage.StorageManager
 import android.os.Handler
 import android.os.Looper
 import android.os.Environment
@@ -16,6 +21,8 @@ import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -73,7 +80,7 @@ private fun CentekCleanApp() {
 
     Surface(modifier = Modifier.fillMaxSize(), color = Bg) {
         when (mode) {
-            "tv" -> Column(Modifier.fillMaxSize().padding(22.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            "tv" -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(22.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Header("CENTEK CLEAN", "Режим телевизора")
                 Text("Телевизор доступен для управления в локальной Wi-Fi сети.", color = Muted)
                 InfoCard("Состояние подключения", status)
@@ -88,7 +95,7 @@ private fun CentekCleanApp() {
                 Spacer(Modifier.weight(1f))
                 Text("Для возврата нажмите «Назад».", color = Muted)
             }
-            "phone" -> Column(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            "phone" -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Header("CENTEK CLEAN", "Управление с телефона")
                 Text("Поиск телевизоров в этой Wi-Fi сети", color = Muted)
                 Button(onClick = {
@@ -201,66 +208,131 @@ private fun TvStats() {
 }
 
 private data class InstalledApp(val label: String, val packageName: String)
+private data class AppStorageInfo(val total: String, val app: String, val data: String, val cache: String)
+
+private fun hasUsageAccess(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+    val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+    return try {
+        appOps.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), context.packageName) == AppOpsManager.MODE_ALLOWED
+    } catch (_: Exception) { false }
+}
+
+private fun readAppStorage(context: Context, packageName: String): AppStorageInfo? {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !hasUsageAccess(context)) return null
+    return try {
+        val storageStats = context.getSystemService(Context.STORAGE_STATS_SERVICE) as StorageStatsManager
+        val stats = storageStats.queryStatsForPackage(StorageManager.UUID_DEFAULT, packageName, Process.myUserHandle())
+        AppStorageInfo(
+            total = formatBytes(stats.appBytes + stats.dataBytes + stats.cacheBytes),
+            app = formatBytes(stats.appBytes),
+            data = formatBytes(stats.dataBytes),
+            cache = formatBytes(stats.cacheBytes)
+        )
+    } catch (_: Exception) { null }
+}
 
 @Composable
 private fun InstalledAppsPanel() {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var usageAllowed by remember { mutableStateOf(hasUsageAccess(context)) }
+    var refreshKey by remember { mutableIntStateOf(0) }
+    var appSizes by remember { mutableStateOf<Map<String, AppStorageInfo>>(emptyMap()) }
+    var loadingSizes by remember { mutableStateOf(false) }
     val apps = remember {
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         context.packageManager.queryIntentActivities(intent, 0)
             .mapNotNull { resolve ->
                 val packageName = resolve.activityInfo?.packageName ?: return@mapNotNull null
                 if (packageName == context.packageName) return@mapNotNull null
-                InstalledApp(
-                    resolve.loadLabel(context.packageManager)?.toString() ?: packageName,
-                    packageName
-                )
+                InstalledApp(resolve.loadLabel(context.packageManager)?.toString() ?: packageName, packageName)
             }
             .distinctBy { it.packageName }
             .sortedBy { it.label.lowercase(Locale.getDefault()) }
     }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                usageAllowed = hasUsageAccess(context)
+                refreshKey++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(refreshKey, usageAllowed) {
+        if (usageAllowed) {
+            loadingSizes = true
+            val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val map = LinkedHashMap<String, AppStorageInfo>()
+                apps.forEach { app ->
+                    readAppStorage(context, app.packageName)?.let { map[app.packageName] = it }
+                }
+                map
+            }
+            appSizes = result
+            loadingSizes = false
+        } else {
+            appSizes = emptyMap()
+        }
+    }
+
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Установленные приложения", fontWeight = FontWeight.Bold)
-        Text("Выберите приложение, чтобы открыть его системные настройки.", color = Muted, style = MaterialTheme.typography.bodySmall)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("Установленные приложения", fontWeight = FontWeight.Bold)
+            IconButton(onClick = { refreshKey++ }) {
+                Icon(Icons.Default.Refresh, contentDescription = "Обновить список", tint = Accent)
+            }
+        }
+        Text("Размеры приложений доступны после отдельного разрешения Android.", color = Muted, style = MaterialTheme.typography.bodySmall)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !usageAllowed) {
+            Button(
+                onClick = {
+                    try { context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
+                    catch (_: Exception) { try { context.startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (_: Exception) {} }
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Разрешить просмотр размера приложений") }
+        } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            InfoCard("Размеры приложений", "Эта версия Android не предоставляет нужный системный API.")
+        }
+        if (loadingSizes) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            Text("Считываем размеры приложений…", color = Muted)
+        }
         if (apps.isEmpty()) {
             InfoCard("Список приложений", "Не удалось получить список запускаемых приложений.")
         } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(apps) { app ->
+                    val size = appSizes[app.packageName]
                     Card(
                         onClick = {
-                            val intent = Intent(
-                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                Uri.parse("package:${app.packageName}")
-                            )
+                            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:\${app.packageName}"))
                             try { context.startActivity(intent) } catch (_: Exception) {}
                         },
                         colors = CardDefaults.cardColors(containerColor = Panel),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(app.label, fontWeight = FontWeight.SemiBold)
-                                Text(app.packageName, color = Muted, style = MaterialTheme.typography.bodySmall)
+                        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text(app.label, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                Text(size?.total ?: if (usageAllowed) "Недоступно" else "—", color = Accent, fontWeight = FontWeight.SemiBold)
                             }
-                            Text("Настройки", color = Accent, style = MaterialTheme.typography.labelMedium)
+                            Text(app.packageName, color = Muted, style = MaterialTheme.typography.bodySmall)
+                            if (size != null) {
+                                Text("Приложение: \${size.app} • Данные: \${size.data} • Кэш: \${size.cache}", color = Muted, style = MaterialTheme.typography.bodySmall)
+                            }
+                            Text("Открыть настройки приложения", color = Accent, style = MaterialTheme.typography.labelSmall)
                         }
                     }
                 }
             }
         }
-        Text(
-            "Размер приложений и очистка их данных пока не считываются: для этого нужны отдельные системные разрешения.",
-            color = Muted,
-            style = MaterialTheme.typography.bodySmall
-        )
+        Text("CENTEK CLEAN показывает статистику и открывает штатные настройки. Очистка кэша и данных выполняется только самим пользователем в Android.", color = Muted, style = MaterialTheme.typography.bodySmall)
     }
 }
 
