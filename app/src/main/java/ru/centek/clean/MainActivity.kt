@@ -78,7 +78,7 @@ private fun CentekCleanApp() {
 
     DisposableEffect(mode) {
         if (mode == "tv") TvAgent.start(context) { status = it }
-        onDispose { if (mode == "tv") TvAgent.stop() }
+        onDispose { if (mode == "tv") TvAgent.stop(); if (mode == "phone") NsdDiscovery.stop() }
     }
 
     Surface(modifier = Modifier.fillMaxSize(), color = Bg) {
@@ -102,11 +102,19 @@ private fun CentekCleanApp() {
                 Header("CENTEK CLEAN", "Управление с телефона")
                 Text("Поиск телевизоров в этой Wi-Fi сети", color = Muted)
                 Button(onClick = {
+                    devices = emptyList()
+                    remoteData = null
                     status = "Поиск устройств…"
                     NsdDiscovery.scan(context, onFound = { found ->
-                        devices = (devices.filterNot { it.name == found.name } + found)
-                        status = "Найдено устройств: ${devices.size}"
-                    }, onError = { status = it }, onFinished = { status = "Поиск завершён. Если телевизор не найден, проверьте, что CENTEK CLEAN запущен на ТВ и оба устройства подключены к одной Wi-Fi сети." })
+                        devices = (devices.filterNot { it.host == found.host && it.port == found.port } + found)
+                        status = "Найдено телевизоров: ${devices.size}"
+                    }, onError = { status = it }, onFinished = {
+                        status = if (devices.isEmpty()) {
+                            "Поиск завершён: телевизоры не найдены. Запустите CENTEK CLEAN на ТВ и подключите оба устройства к одной Wi-Fi сети."
+                        } else {
+                            "Поиск завершён. Найдено телевизоров: ${devices.size}"
+                        }
+                    })
                 }, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Default.Refresh, null); Spacer(Modifier.width(8.dp)); Text("Найти телевизоры")
                 }
@@ -314,7 +322,7 @@ private fun InstalledAppsPanel() {
                     val size = appSizes[app.packageName]
                     Card(
                         onClick = {
-                            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:\${app.packageName}"))
+                            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${app.packageName}"))
                             try { context.startActivity(intent) } catch (_: Exception) {}
                         },
                         colors = CardDefaults.cardColors(containerColor = Panel),
@@ -327,7 +335,7 @@ private fun InstalledAppsPanel() {
                             }
                             Text(app.packageName, color = Muted, style = MaterialTheme.typography.bodySmall)
                             if (size != null) {
-                                Text("Приложение: \${size.app} • Данные: \${size.data} • Кэш: \${size.cache}", color = Muted, style = MaterialTheme.typography.bodySmall)
+                                Text("Приложение: ${size.app} • Данные: ${size.data} • Кэш: ${size.cache}", color = Muted, style = MaterialTheme.typography.bodySmall)
                             }
                             Text("Открыть настройки приложения", color = Accent, style = MaterialTheme.typography.labelSmall)
                         }
