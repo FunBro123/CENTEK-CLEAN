@@ -1,5 +1,8 @@
 package ru.centek.clean
 
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.Lifecycle
 import android.app.ActivityManager
 import android.app.AppOpsManager
 import android.app.usage.StorageStatsManager
