@@ -108,7 +108,7 @@ private fun CentekCleanApp() {
                     Icon(Icons.Default.Refresh, null); Spacer(Modifier.width(8.dp)); Text("Найти телевизоры")
                 }
                 InfoCard("Статус", status)
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 300.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(devices) { device ->
                         Card(colors = CardDefaults.cardColors(containerColor = Panel), modifier = Modifier.fillMaxWidth(),
                             onClick = {
